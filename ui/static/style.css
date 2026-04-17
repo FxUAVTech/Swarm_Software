@@ -1,0 +1,126 @@
+/* FxUAV Swarm GCS – Operator UI Styles (Phase 1) */
+
+* { box-sizing: border-box; }
+
+body { font-family: 'Segoe UI', system-ui, sans-serif; }
+
+/* ── Drone Cards ─────────────────────────────────────── */
+.drone-card {
+  background: #1a1a2e;
+  border: 1px solid #333;
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  cursor: pointer;
+  transition: border-color 0.15s;
+}
+.drone-card:hover { border-color: #ffc107; }
+.drone-card.selected { border-color: #0dcaf0; }
+.drone-card.status-lost   { border-left: 3px solid #dc3545; }
+.drone-card.status-stale  { border-left: 3px solid #ffc107; }
+.drone-card.status-mission{ border-left: 3px solid #0d6efd; }
+.drone-card.status-hold   { border-left: 3px solid #fd7e14; }
+.drone-card.status-ok     { border-left: 3px solid #198754; }
+
+.drone-id { font-size: 0.7rem; color: #aaa; }
+.drone-mode {
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.battery-bar {
+  height: 4px;
+  border-radius: 2px;
+  background: #333;
+  margin-top: 4px;
+}
+.battery-fill {
+  height: 100%;
+  border-radius: 2px;
+  transition: width 0.3s;
+}
+.battery-high  { background: #198754; }
+.battery-med   { background: #ffc107; }
+.battery-low   { background: #dc3545; }
+
+/* ── Alert Feed ──────────────────────────────────────── */
+.alert-item {
+  border-radius: 4px;
+  padding: 4px 7px;
+  margin-bottom: 3px;
+  font-size: 0.75rem;
+  line-height: 1.3;
+}
+.alert-item.sev-critical { background: rgba(220,53,69,0.2); border-left: 3px solid #dc3545; }
+.alert-item.sev-warning  { background: rgba(255,193,7,0.15); border-left: 3px solid #ffc107; }
+.alert-item.sev-info     { background: rgba(13,202,240,0.1); border-left: 3px solid #0dcaf0; }
+
+/* ── Mesh Health ─────────────────────────────────────── */
+.mesh-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 2px 0;
+  font-size: 0.72rem;
+  border-bottom: 1px solid #222;
+}
+.link-ok      { color: #198754; }
+.link-degraded{ color: #ffc107; }
+.link-lost    { color: #dc3545; }
+
+/* ── Leaflet marker tweaks ───────────────────────────── */
+.drone-marker-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  font-size: 14px;
+  font-weight: bold;
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(0,0,0,0.8);
+  box-shadow: 0 2px 6px rgba(0,0,0,0.5);
+}
+.drone-marker-icon.mode-mission  { background: #0d6efd; }
+.drone-marker-icon.mode-hold     { background: #fd7e14; }
+.drone-marker-icon.mode-taking_off { background: #6f42c1; }
+.drone-marker-icon.mode-returning{ background: #0dcaf0; color: #000; }
+.drone-marker-icon.mode-landing  { background: #6c757d; }
+.drone-marker-icon.mode-landed   { background: #198754; }
+.drone-marker-icon.mode-idle     { background: #495057; }
+.drone-marker-icon.mode-armed    { background: #6f42c1; }
+.drone-marker-icon.mode-lost     { background: #dc3545; }
+.drone-marker-icon.mode-emergency{ background: #dc3545; animation: blink 0.5s step-end infinite; }
+
+@keyframes blink { 50% { opacity: 0.3; } }
+
+/* ── Mission list ────────────────────────────────────── */
+.mission-row {
+  background: #111;
+  border-radius: 4px;
+  padding: 4px 7px;
+  margin-bottom: 4px;
+  font-size: 0.72rem;
+}
+.mission-status-active    { color: #0d6efd; }
+.mission-status-accepted  { color: #0dcaf0; }
+.mission-status-completed { color: #198754; }
+.mission-status-failed    { color: #dc3545; }
+.mission-status-pending   { color: #6c757d; }
+
+/* ── Scrollbars ──────────────────────────────────────── */
+::-webkit-scrollbar { width: 5px; }
+::-webkit-scrollbar-track { background: #111; }
+::-webkit-scrollbar-thumb { background: #444; border-radius: 3px; }
+
+/* ── Leaflet popup dark theme ────────────────────────── */
+.leaflet-popup-content-wrapper {
+  background: #1a1a2e;
+  color: #eee;
+  border: 1px solid #444;
+}
+.leaflet-popup-tip { background: #1a1a2e; }

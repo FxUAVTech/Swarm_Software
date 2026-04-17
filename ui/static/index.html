@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FxUAV P900 Swarm GCS – Phase 1</title>
+
+  <!-- Bootstrap 5 -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" />
+  <!-- Bootstrap Icons -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.0/font/bootstrap-icons.css" />
+  <!-- Leaflet -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <!-- Custom -->
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body class="bg-dark text-light">
+
+<!-- ═══════════════════════════ TOP NAV ═══════════════════════════ -->
+<nav class="navbar navbar-dark bg-black border-bottom border-secondary px-3 py-1">
+  <span class="navbar-brand fw-bold text-warning">
+    <i class="bi bi-broadcast-pin me-2"></i>FxUAV P900 Swarm GCS
+  </span>
+  <div class="d-flex align-items-center gap-3">
+    <span id="nav-status" class="badge bg-secondary">CONNECTING…</span>
+    <span id="nav-time" class="text-muted small font-monospace"></span>
+    <button class="btn btn-sm btn-outline-danger" onclick="emergencyAction('hold_all')">
+      <i class="bi bi-pause-circle-fill me-1"></i>HOLD ALL
+    </button>
+    <button class="btn btn-sm btn-warning" onclick="emergencyAction('rtl_all')">
+      <i class="bi bi-arrow-return-left me-1"></i>RTL ALL
+    </button>
+    <button class="btn btn-sm btn-danger" onclick="emergencyAction('land_all')">
+      <i class="bi bi-arrow-down-circle-fill me-1"></i>LAND ALL
+    </button>
+  </div>
+</nav>
+
+<!-- ═══════════════════════════ MAIN LAYOUT ═══════════════════════ -->
+<div class="d-flex" style="height: calc(100vh - 50px);">
+
+  <!-- LEFT PANEL: Fleet -->
+  <div id="panel-fleet" class="bg-dark border-end border-secondary overflow-auto p-2" style="width:300px;min-width:260px;">
+    <div class="d-flex justify-content-between align-items-center mb-2">
+      <span class="fw-bold text-warning small"><i class="bi bi-grid-3x3-gap me-1"></i>FLEET</span>
+      <span id="fleet-count" class="badge bg-secondary">0 drones</span>
+    </div>
+    <div id="drone-cards"></div>
+  </div>
+
+  <!-- CENTER: Map -->
+  <div class="flex-grow-1 position-relative">
+    <div id="map" style="width:100%;height:100%;"></div>
+
+    <!-- Map overlay: Launch queue -->
+    <div id="launch-queue-overlay" class="position-absolute bottom-0 start-0 m-2 bg-dark bg-opacity-75 rounded p-2 small" style="z-index:1000;display:none;">
+      <div class="text-warning fw-bold mb-1"><i class="bi bi-list-ol me-1"></i>Launch Queue</div>
+      <div id="launch-queue-list"></div>
+    </div>
+  </div>
+
+  <!-- RIGHT PANEL: Alerts + Mesh + Missions -->
+  <div id="panel-right" class="bg-dark border-start border-secondary d-flex flex-column" style="width:320px;min-width:280px;">
+
+    <!-- Alerts -->
+    <div class="border-bottom border-secondary p-2 flex-shrink-0">
+      <div class="d-flex justify-content-between align-items-center mb-1">
+        <span class="fw-bold text-warning small"><i class="bi bi-exclamation-triangle me-1"></i>ALERTS</span>
+        <button class="btn btn-sm btn-outline-secondary py-0" onclick="clearAlerts()">Clear</button>
+      </div>
+      <div id="alert-feed" style="max-height:200px;overflow-y:auto;"></div>
+    </div>
+
+    <!-- Mesh Health -->
+    <div class="border-bottom border-secondary p-2 flex-shrink-0">
+      <div class="fw-bold text-warning small mb-1"><i class="bi bi-diagram-3 me-1"></i>MESH HEALTH</div>
+      <div id="mesh-health" class="font-monospace small"></div>
+    </div>
+
+    <!-- Missions -->
+    <div class="p-2 flex-shrink-0">
+      <div class="fw-bold text-warning small mb-1"><i class="bi bi-map me-1"></i>MISSIONS</div>
+      <div id="mission-list" class="small"></div>
+    </div>
+
+    <!-- Mission Upload -->
+    <div class="p-2 border-top border-secondary mt-auto">
+      <div class="fw-bold text-info small mb-1"><i class="bi bi-cloud-upload me-1"></i>UPLOAD MISSION</div>
+      <select id="mission-drone" class="form-select form-select-sm bg-dark text-light border-secondary mb-1"></select>
+      <textarea id="mission-json" class="form-control form-control-sm bg-dark text-light border-secondary font-monospace mb-1"
+        rows="3" placeholder='[{"seq":0,"lat":28.614,"lon":77.209,"alt_m":40}]'></textarea>
+      <button class="btn btn-sm btn-info w-100" onclick="uploadMission()">Upload</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════ DRONE DETAIL MODAL ═══════════════ -->
+<div class="modal fade" id="droneModal" tabindex="-1">
+  <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-content bg-dark text-light border-secondary">
+      <div class="modal-header border-secondary">
+        <h5 class="modal-title" id="drone-modal-title">Drone</h5>
+        <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+      </div>
+      <div class="modal-body">
+        <div id="drone-modal-body"></div>
+      </div>
+      <div class="modal-footer border-secondary flex-wrap gap-1">
+        <button class="btn btn-sm btn-warning" onclick="modalCmd('hold')">HOLD</button>
+        <button class="btn btn-sm btn-info" onclick="modalCmd('resume')">RESUME</button>
+        <button class="btn btn-sm btn-secondary" onclick="modalCmd('rtl')">RTL</button>
+        <button class="btn btn-sm btn-danger" onclick="modalCmd('land')">LAND</button>
+        <div class="w-100"></div>
+        <select id="modal-role" class="form-select form-select-sm bg-dark text-light border-secondary" style="width:auto;">
+          <option value="leader">Leader</option>
+          <option value="follower">Follower</option>
+          <option value="relay">Relay</option>
+          <option value="reserve">Reserve</option>
+        </select>
+        <button class="btn btn-sm btn-outline-info" onclick="modalSetRole()">Set Role</button>
+        <button class="btn btn-sm btn-outline-success" onclick="modalLaunch()">LAUNCH</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Scripts -->
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,45 @@
+system:
+  name: "FxUAV P900 Swarm GCS"
+  version: "1.0.0-phase1"
+
+coordinator:
+  id: "GCS-001"
+
+transport:
+  sim_mode: true
+  packet_loss_pct: 5.0
+  mean_latency_ms: 80
+  degraded_loss_threshold_pct: 40.0   # above this, link flagged as degraded
+
+fleet:
+  heartbeat_interval_s: 1.0
+  telemetry_interval_s: 2.0
+  stale_timeout_s: 5.0     # no heartbeat → stale
+  lost_timeout_s: 15.0     # no heartbeat → lost
+
+collision:
+  altitude_bands:
+    LOW:  {min_m: 30,  max_m: 50}
+    MID:  {min_m: 60,  max_m: 80}
+    HIGH: {min_m: 90,  max_m: 110}
+  min_horizontal_separation_m: 15.0
+  launch_spacing_s: 5.0
+
+safety:
+  low_battery_warn_pct: 20.0
+  low_battery_rtl_pct: 10.0
+  ack_retry_count: 3
+  ack_timeout_s: 3.0
+
+ui:
+  host: "0.0.0.0"
+  port: 8080
+
+simulation:
+  num_drones: 3
+  auto_launch_delay_s: 8.0   # seconds after start before auto-launch begins
+  drop_drone: "DRONE-003"
+  drop_at_s: 75.0            # simulate link loss at this time
+  area_center:
+    lat: 28.6139
+    lon: 77.2090
