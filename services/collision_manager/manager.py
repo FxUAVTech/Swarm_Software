@@ -1,31 +1,39 @@
 """
-FxUAV Collision Manager (Phase 1)
+FxUAV Collision Manager (Phase 1 + Phase 2)
 
-Implements Layer B networked deconfliction:
+Phase 1 – Layer B networked deconfliction:
   - Altitude band separation (LOW / MID / HIGH)
   - Launch queue with configurable spacing
   - Sector ownership (one drone per sector)
   - Proximity conflict detection
   - Hold-on-conflict: issues HOLD to the lower-priority drone
 
-Does NOT stream raw sensor data – operates on compact telemetry summaries.
-Onboard Layer A protection is handled by the vehicle agent itself.
-Layer C supervisor actions are handled by the safety engine.
+Phase 2 additions:
+  - Path/corridor reservation: drones announce their intended air corridor;
+    CollisionManager checks for overlap before granting it.
+  - Reroute suggestions: instead of just holding, suggest an alternative
+    (different altitude band or sector) to the operator.
+  - Re-entry staging: when a conflict clears, held drones resume in a staged
+    order rather than all at once (prevents re-conflict on resume).
 
-Broadcast of compact conflict warnings is cheap on the P900 mesh.
+Does NOT stream raw sensor data – operates on compact telemetry summaries.
 """
 
 import asyncio
 import logging
 import math
 import time
+import uuid
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from protocol.messages import (
     ConflictWarningMessage,
+    RerouteSuggestionMessage,
     SafetyOverrideMessage,
     TelemetrySummaryMessage,
     HeartbeatMessage,
+    MissionCommandMessage,
     Priority,
     AltitudeBand,
     DroneMode,
@@ -141,9 +149,13 @@ class CollisionManager:
         self._sector_owners: Dict[str, str] = {}   # sector → drone_id
         self._active_conflicts: Dict[str, float] = {}  # drone_id → conflict_start
         self._launch_queue = LaunchQueue(self._launch_spacing_s)
+        # Phase 2
+        self._corridor_reservations: Dict[str, Dict] = {}  # corridor_id → reservation
+        self._staged_reentry: set = set()                   # drone_ids in staged re-entry
 
         broker.subscribe("heartbeat", self._on_heartbeat)
         broker.subscribe("telemetry_summary", self._on_telemetry)
+        broker.subscribe("path_reservation", self.handle_path_reservation)
 
     # ------------------------------------------------------------------
     # Launch queue public API
@@ -246,55 +258,7 @@ class CollisionManager:
                 b = airborne[drone_ids[j]]
                 await self._check_pair(a, b)
 
-    async def _check_pair(self, a: DroneSnapshot, b: DroneSnapshot) -> None:
-        # Horizontal separation
-        dist_m = haversine_m(a.lat, a.lon, b.lat, b.lon)
-
-        # Vertical separation
-        alt_sep = abs(a.altitude_m - b.altitude_m)
-
-        # Same altitude band
-        same_band = (
-            a.altitude_band != AltitudeBand.NONE
-            and a.altitude_band == b.altitude_band
-        )
-
-        # Same sector conflict
-        same_sector = (
-            a.sector is not None
-            and a.sector == b.sector
-        )
-
-        conflict = None
-        severity = "warning"
-
-        if dist_m < self._min_sep_m and alt_sep < 5.0:
-            conflict = "proximity"
-            severity = "critical"
-        elif same_band and dist_m < self._min_sep_m * 4:
-            conflict = "altitude"
-            severity = "warning"
-        elif same_sector:
-            conflict = "sector"
-            severity = "warning"
-
-        if conflict:
-            # Choose lower-priority drone to hold (higher drone_id = lower priority here)
-            hold_drone = b.drone_id   # simple heuristic; Phase 2 adds proper priority
-            peer_drone = a.drone_id
-
-            logger.warning(
-                "Collision: %s conflict %s ↔ %s (dist=%.1fm alt_sep=%.1fm) → HOLD %s",
-                conflict, a.drone_id, b.drone_id, dist_m, alt_sep, hold_drone,
-            )
-
-            if hold_drone not in self._active_conflicts:
-                self._active_conflicts[hold_drone] = time.monotonic()
-                await self._issue_conflict_hold(hold_drone, conflict, peer_drone, severity)
-        else:
-            # Clear resolved conflicts
-            self._active_conflicts.pop(a.drone_id, None)
-            self._active_conflicts.pop(b.drone_id, None)
+    # _check_pair is defined in the Phase 2 section below (with re-entry staging)
 
     async def _issue_conflict_hold(
         self,
@@ -361,3 +325,216 @@ class CollisionManager:
 
     def get_sector_map(self) -> Dict[str, str]:
         return dict(self._sector_owners)
+
+    # ══════════════════════════════════════════════════════════════════
+    # Phase 2 – Corridor Reservation
+    # ══════════════════════════════════════════════════════════════════
+
+    def reserve_corridor(
+        self,
+        drone_id: str,
+        corridor_id: str,
+        center_lat: float,
+        center_lon: float,
+        radius_m: float,
+        altitude_band: str,
+        duration_s: float,
+    ) -> bool:
+        """
+        Attempt to reserve an air corridor for a drone.
+        Returns True if granted, False if a conflicting reservation exists.
+        """
+        now = time.monotonic()
+        # Expire old reservations first
+        self._corridor_reservations = {
+            cid: r for cid, r in self._corridor_reservations.items()
+            if now < r["expires_at"]
+        }
+
+        # Check for overlap with existing reservations (same altitude band + proximity)
+        for cid, r in self._corridor_reservations.items():
+            if r["drone_id"] == drone_id:
+                continue
+            if r["altitude_band"] != altitude_band:
+                continue
+            dist = haversine_m(center_lat, center_lon, r["center_lat"], r["center_lon"])
+            if dist < (radius_m + r["radius_m"]):
+                logger.warning(
+                    "Collision: corridor reservation DENIED %s (conflicts with %s)",
+                    drone_id, r["drone_id"],
+                )
+                return False
+
+        self._corridor_reservations[corridor_id] = {
+            "corridor_id": corridor_id,
+            "drone_id": drone_id,
+            "center_lat": center_lat,
+            "center_lon": center_lon,
+            "radius_m": radius_m,
+            "altitude_band": altitude_band,
+            "expires_at": now + duration_s,
+        }
+        logger.info("Collision: corridor reserved %s for %s (%.0fs)", corridor_id, drone_id, duration_s)
+        return True
+
+    def release_corridor(self, corridor_id: str) -> None:
+        self._corridor_reservations.pop(corridor_id, None)
+
+    def get_corridors(self) -> List[Dict]:
+        now = time.monotonic()
+        return [
+            r for r in self._corridor_reservations.values()
+            if now < r["expires_at"]
+        ]
+
+    async def handle_path_reservation(self, msg) -> None:
+        """Process a PathReservationMessage from a drone."""
+        from protocol.messages import PathReservationMessage
+        if not isinstance(msg, PathReservationMessage):
+            return
+
+        if msg.action == "release":
+            self.release_corridor(msg.corridor_id)
+            return
+
+        granted = self.reserve_corridor(
+            drone_id=msg.source_id,
+            corridor_id=msg.corridor_id,
+            center_lat=msg.center_lat,
+            center_lon=msg.center_lon,
+            radius_m=msg.radius_m,
+            altitude_band=msg.altitude_band,
+            duration_s=msg.duration_s,
+        )
+
+        if not granted:
+            # Issue a reroute suggestion to the requesting drone
+            await self._issue_reroute_suggestion(msg.source_id, "corridor", msg.altitude_band)
+
+        # Push corridor update to UI
+        await self._broker.publish("ui_push", {
+            "type": "corridor_update",
+            "corridors": self.get_corridors(),
+        })
+
+    async def _issue_reroute_suggestion(
+        self, drone_id: str, conflict_type: str, current_band: str
+    ) -> None:
+        """Suggest an alternative route/altitude to the operator."""
+        # Find an alternative altitude band
+        used_bands = {
+            snap.altitude_band
+            for snap in self._snapshots.values()
+            if snap.drone_id != drone_id
+        }
+        alt_bands = [AltitudeBand.LOW, AltitudeBand.MID, AltitudeBand.HIGH]
+        suggested_band = next(
+            (b for b in alt_bands if b not in used_bands and b != current_band),
+            None,
+        )
+
+        suggestion = RerouteSuggestionMessage(
+            source_id="GCS-001",
+            target_id=drone_id,
+            for_drone_id=drone_id,
+            conflict_type=conflict_type,
+            reason=f"Corridor conflict at altitude band {current_band}",
+            suggested_action="change_altitude" if suggested_band else "hold_and_wait",
+            suggested_altitude_band=suggested_band,
+            auto_accept_after_s=15.0,  # operator has 15s; then auto-accept
+        )
+
+        await self._broker.publish("reroute_suggestion", suggestion)
+        await self._broker.publish("ui_push", {
+            "type": "reroute_suggestion",
+            "suggestion_id": suggestion.msg_id,
+            "drone_id": drone_id,
+            "conflict_type": conflict_type,
+            "suggested_action": suggestion.suggested_action,
+            "suggested_altitude_band": suggested_band,
+            "auto_accept_after_s": 15.0,
+            "message": (
+                f"Reroute suggestion for {drone_id}: "
+                f"{suggestion.suggested_action}"
+                + (f" → {suggested_band} band" if suggested_band else "")
+            ),
+        })
+        logger.info("Collision: reroute suggestion issued for %s", drone_id)
+
+    # ══════════════════════════════════════════════════════════════════
+    # Phase 2 – Re-entry staging
+    # ══════════════════════════════════════════════════════════════════
+
+    async def _check_pair(self, a: "DroneSnapshot", b: "DroneSnapshot") -> None:
+        # Horizontal separation
+        dist_m = haversine_m(a.lat, a.lon, b.lat, b.lon)
+        alt_sep = abs(a.altitude_m - b.altitude_m)
+
+        same_band = (
+            a.altitude_band != AltitudeBand.NONE
+            and a.altitude_band == b.altitude_band
+        )
+        same_sector = (a.sector is not None and a.sector == b.sector)
+
+        conflict = None
+        severity = "warning"
+
+        if dist_m < self._min_sep_m and alt_sep < 5.0:
+            conflict = "proximity"
+            severity = "critical"
+        elif same_band and dist_m < self._min_sep_m * 4:
+            conflict = "altitude"
+            severity = "warning"
+        elif same_sector:
+            conflict = "sector"
+            severity = "warning"
+
+        if conflict:
+            hold_drone = b.drone_id
+            peer_drone = a.drone_id
+            logger.warning(
+                "Collision: %s conflict %s ↔ %s (dist=%.1fm alt_sep=%.1fm) → HOLD %s",
+                conflict, a.drone_id, b.drone_id, dist_m, alt_sep, hold_drone,
+            )
+            if hold_drone not in self._active_conflicts:
+                self._active_conflicts[hold_drone] = time.monotonic()
+                self._staged_reentry.discard(hold_drone)
+                await self._issue_conflict_hold(hold_drone, conflict, peer_drone, severity)
+                # Phase 2: also suggest reroute
+                await self._issue_reroute_suggestion(hold_drone, conflict, b.altitude_band)
+        else:
+            # Conflict cleared – stage re-entry for held drones
+            for did in (a.drone_id, b.drone_id):
+                if did in self._active_conflicts and did not in self._staged_reentry:
+                    self._active_conflicts.pop(did, None)
+                    await self._stage_reentry(did)
+
+    async def _stage_reentry(self, drone_id: str) -> None:
+        """
+        After a conflict clears, give the held drone a short staged wait
+        before resuming – prevents all held drones resuming simultaneously.
+        """
+        self._staged_reentry.add(drone_id)
+        stage_delay = 5.0  # seconds
+
+        logger.info("Collision: staging re-entry for %s (delay=%.0fs)", drone_id, stage_delay)
+        await self._broker.publish("ui_push", {
+            "type": "alert",
+            "severity": "info",
+            "message": f"{drone_id} conflict cleared – resuming in {stage_delay:.0f}s (staged re-entry)",
+        })
+
+        async def _delayed_resume():
+            await asyncio.sleep(stage_delay)
+            self._staged_reentry.discard(drone_id)
+            resume_cmd = MissionCommandMessage(
+                source_id="GCS-001",
+                target_id=drone_id,
+                command="resume",
+                priority=Priority.MISSION,
+                ack_required=False,
+            )
+            await self._broker.publish("transport_out", resume_cmd)
+            logger.info("Collision: re-entry complete for %s", drone_id)
+
+        asyncio.create_task(_delayed_resume())

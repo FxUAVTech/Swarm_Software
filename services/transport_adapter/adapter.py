@@ -46,6 +46,7 @@ logger = logging.getLogger(__name__)
 
 class PendingAck:
     def __init__(self, msg: BaseMessage, retry_limit: int, timeout_s: float):
+        """Stores a sent message and its retry/timeout state until an ACK is received or retries are exhausted."""
         self.msg = msg
         self.retry_limit = retry_limit
         self.timeout_s = timeout_s
@@ -62,6 +63,7 @@ class NodeLink:
     """Tracks per-node state for a single peer."""
 
     def __init__(self, node_id: str, base_loss_pct: float):
+        """Initialises per-node link state including queues, counters, and simulated radio metrics."""
         self.node_id = node_id
         self.loss_pct = base_loss_pct
         self.inbound: asyncio.Queue = asyncio.Queue()   # messages TO this node
@@ -73,6 +75,7 @@ class NodeLink:
 
     @property
     def packet_loss_pct(self) -> float:
+        """Returns the percentage of packets dropped out of all packets sent to this node."""
         if self.packets_sent == 0:
             return 0.0
         return 100.0 * self.packets_dropped / self.packets_sent
@@ -83,6 +86,7 @@ class NodeLink:
         return max(0.0, 1.0 - self.packet_loss_pct / 100.0)
 
     def is_degraded(self, threshold_pct: float) -> bool:
+        """Returns True if the node's packet loss has reached or exceeded the given degradation threshold."""
         return self.packet_loss_pct >= threshold_pct
 
 
@@ -110,6 +114,7 @@ class TransportAdapter:
     GCS_ID = "GCS-001"
 
     def __init__(self, broker, config: Dict[str, Any]):
+        """Sets up the adapter with radio config, subscribes to the broker's outbound topic, and prepares internal queues."""
         self._broker = broker
         cfg = config.get("transport", {})
         self._base_loss_pct: float = cfg.get("packet_loss_pct", 5.0)
@@ -136,6 +141,7 @@ class TransportAdapter:
     # ------------------------------------------------------------------
 
     def register_node(self, node_id: str, loss_pct: Optional[float] = None) -> None:
+        """Creates a NodeLink entry for a drone so it can participate in the simulated mesh."""
         loss = loss_pct if loss_pct is not None else self._base_loss_pct
         self._nodes[node_id] = NodeLink(node_id, loss)
         logger.info("Transport: registered node %s (loss=%.1f%%)", node_id, loss)
@@ -152,6 +158,7 @@ class TransportAdapter:
         logger.warning("Transport: node %s LINK KILLED", node_id)
 
     def restore_node(self, node_id: str) -> None:
+        """Resets a node's packet loss back to the default base rate, reversing a kill or fault injection."""
         self.set_node_loss(node_id, self._base_loss_pct)
 
     # ------------------------------------------------------------------
@@ -159,6 +166,7 @@ class TransportAdapter:
     # ------------------------------------------------------------------
 
     async def _on_transport_out(self, topic: str, msg: BaseMessage) -> None:
+        """Broker callback that forwards any message published to 'transport_out' into the GCS send pipeline."""
         await self._gcs_send(msg)
 
     async def _gcs_send(self, msg: BaseMessage) -> None:
@@ -190,6 +198,7 @@ class TransportAdapter:
     async def _deliver_to_drone(
         self, node_id: str, msg: BaseMessage, delay: float
     ) -> None:
+        """Waits for the simulated link latency then places the message in the target drone's inbound queue."""
         await asyncio.sleep(delay)
         if node_id in self._nodes:
             await self._nodes[node_id].inbound.put(msg)
@@ -217,6 +226,7 @@ class TransportAdapter:
     async def _deliver_to_gcs(
         self, from_node: str, msg: BaseMessage, delay: float
     ) -> None:
+        """Waits for simulated latency, updates node radio metrics, then drops the message into the GCS inbound queue."""
         await asyncio.sleep(delay)
         link = self._nodes.get(from_node)
         if link:
@@ -248,6 +258,7 @@ class TransportAdapter:
     # ------------------------------------------------------------------
 
     async def run(self) -> None:
+        """Main event loop that continuously drains the GCS inbound queue and runs the ACK retry task in parallel."""
         self._running = True
         logger.info("TransportAdapter running (sim mode)")
         ack_check_task = asyncio.create_task(self._ack_retry_loop())
@@ -269,6 +280,7 @@ class TransportAdapter:
         logger.info("TransportAdapter stopped")
 
     def stop(self) -> None:
+        """Signals the run loop to exit cleanly on its next iteration."""
         self._running = False
 
     async def _handle_inbound(self, msg: BaseMessage) -> None:
@@ -289,12 +301,14 @@ class TransportAdapter:
     # ------------------------------------------------------------------
 
     def _track_ack(self, msg: BaseMessage) -> None:
+        """Registers a sent message in the pending-ACK map so the retry loop can follow up if no reply arrives."""
         if msg.msg_id not in self._pending_acks:
             self._pending_acks[msg.msg_id] = PendingAck(
                 msg, self._retry_count, self._ack_timeout_s
             )
 
     async def _ack_retry_loop(self) -> None:
+        """Periodically scans pending ACKs, retransmits timed-out messages up to the retry limit, and publishes an event on final failure."""
         while self._running:
             await asyncio.sleep(0.5)
             now = time.monotonic()
@@ -335,6 +349,7 @@ class TransportAdapter:
     # ------------------------------------------------------------------
 
     def get_node_health(self, node_id: str) -> Dict[str, Any]:
+        """Returns a snapshot dict of RSSI, link quality, packet loss, and degradation status for a single node."""
         link = self._nodes.get(node_id)
         if link is None:
             return {}
@@ -348,7 +363,9 @@ class TransportAdapter:
         }
 
     def get_all_node_health(self) -> Dict[str, Dict]:
+        """Aggregates health snapshots for every registered node into a single dict keyed by node ID."""
         return {nid: self.get_node_health(nid) for nid in self._nodes}
 
     def known_nodes(self) -> List[str]:
+        """Returns a list of all node IDs currently registered with the adapter."""
         return list(self._nodes.keys())

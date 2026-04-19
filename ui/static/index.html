@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>FxUAV P900 Swarm GCS – Phase 1</title>
+  <title>FxUAV P900 Swarm GCS – Phase 2</title>
 
   <!-- Bootstrap 5 -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" />
@@ -21,8 +21,10 @@
   <span class="navbar-brand fw-bold text-warning">
     <i class="bi bi-broadcast-pin me-2"></i>FxUAV P900 Swarm GCS
   </span>
-  <div class="d-flex align-items-center gap-3">
+  <div class="d-flex align-items-center gap-2">
     <span id="nav-status" class="badge bg-secondary">CONNECTING…</span>
+    <span id="nav-integrity" class="badge bg-secondary d-none">FORMATION</span>
+    <span id="nav-coverage" class="badge bg-secondary d-none">COVERAGE</span>
     <span id="nav-time" class="text-muted small font-monospace"></span>
     <button class="btn btn-sm btn-outline-danger" onclick="emergencyAction('hold_all')">
       <i class="bi bi-pause-circle-fill me-1"></i>HOLD ALL
@@ -46,6 +48,30 @@
       <span id="fleet-count" class="badge bg-secondary">0 drones</span>
     </div>
     <div id="drone-cards"></div>
+
+    <!-- Formation Control -->
+    <div class="border-top border-secondary mt-2 pt-2">
+      <div class="fw-bold text-warning small mb-1"><i class="bi bi-diagram-2 me-1"></i>FORMATION</div>
+      <div id="formation-status" class="small mb-2">
+        <div class="text-muted">No formation set</div>
+      </div>
+      <div class="d-flex flex-column gap-1">
+        <select id="form-type" class="form-select form-select-sm bg-dark text-light border-secondary">
+          <option value="spread">SPREAD (independent)</option>
+          <option value="leader_follow">LEADER_FOLLOW</option>
+          <option value="relay_chain">RELAY_CHAIN</option>
+        </select>
+        <select id="form-leader" class="form-select form-select-sm bg-dark text-light border-secondary">
+          <option value="">-- leader --</option>
+        </select>
+        <select id="form-relay" class="form-select form-select-sm bg-dark text-light border-secondary">
+          <option value="">-- relay (optional) --</option>
+        </select>
+        <button class="btn btn-sm btn-outline-info" onclick="setFormation()">
+          <i class="bi bi-send me-1"></i>Set Formation
+        </button>
+      </div>
+    </div>
   </div>
 
   <!-- CENTER: Map -->
@@ -57,10 +83,15 @@
       <div class="text-warning fw-bold mb-1"><i class="bi bi-list-ol me-1"></i>Launch Queue</div>
       <div id="launch-queue-list"></div>
     </div>
+
+    <!-- Map overlay: Suggestion banners -->
+    <div id="suggestion-overlay" class="position-absolute top-0 start-50 translate-middle-x mt-2" style="z-index:1001;min-width:340px;max-width:500px;">
+      <div id="suggestion-list"></div>
+    </div>
   </div>
 
-  <!-- RIGHT PANEL: Alerts + Mesh + Missions -->
-  <div id="panel-right" class="bg-dark border-start border-secondary d-flex flex-column" style="width:320px;min-width:280px;">
+  <!-- RIGHT PANEL: Alerts + Mesh + Patrol + Missions -->
+  <div id="panel-right" class="bg-dark border-start border-secondary d-flex flex-column overflow-auto" style="width:330px;min-width:290px;">
 
     <!-- Alerts -->
     <div class="border-bottom border-secondary p-2 flex-shrink-0">
@@ -68,13 +99,22 @@
         <span class="fw-bold text-warning small"><i class="bi bi-exclamation-triangle me-1"></i>ALERTS</span>
         <button class="btn btn-sm btn-outline-secondary py-0" onclick="clearAlerts()">Clear</button>
       </div>
-      <div id="alert-feed" style="max-height:200px;overflow-y:auto;"></div>
+      <div id="alert-feed" style="max-height:180px;overflow-y:auto;"></div>
     </div>
 
     <!-- Mesh Health -->
     <div class="border-bottom border-secondary p-2 flex-shrink-0">
       <div class="fw-bold text-warning small mb-1"><i class="bi bi-diagram-3 me-1"></i>MESH HEALTH</div>
       <div id="mesh-health" class="font-monospace small"></div>
+    </div>
+
+    <!-- Patrol Zones -->
+    <div class="border-bottom border-secondary p-2 flex-shrink-0">
+      <div class="d-flex justify-content-between align-items-center mb-1">
+        <span class="fw-bold text-warning small"><i class="bi bi-map-fill me-1"></i>PATROL ZONES</span>
+        <span id="coverage-badge" class="badge bg-secondary small">—</span>
+      </div>
+      <div id="patrol-zones" class="small"></div>
     </div>
 
     <!-- Missions -->
@@ -119,6 +159,10 @@
         </select>
         <button class="btn btn-sm btn-outline-info" onclick="modalSetRole()">Set Role</button>
         <button class="btn btn-sm btn-outline-success" onclick="modalLaunch()">LAUNCH</button>
+        <div class="w-100"></div>
+        <button class="btn btn-sm btn-outline-warning" onclick="modalPromoteLeader()">
+          <i class="bi bi-arrow-up-circle me-1"></i>Promote to Leader
+        </button>
       </div>
     </div>
   </div>

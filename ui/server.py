@@ -1,19 +1,31 @@
 """
-FxUAV Operator UI Server (Phase 1)
+FxUAV Operator UI Server (Phase 1 + Phase 2)
 
 FastAPI app exposing:
   REST:
-    GET  /api/fleet              – full fleet state
-    GET  /api/mesh               – mesh health (link quality, last-seen, packet loss)
-    GET  /api/missions           – all mission states
-    GET  /api/conflicts          – active conflicts
-    POST /api/command/{drone_id} – send command to drone
-    POST /api/mission/{drone_id} – upload mission (JSON body)
-    POST /api/emergency/{action} – hold_all | rtl_all | land_all
-    POST /api/role/{drone_id}    – change drone role
+    GET  /api/fleet                              – full fleet state
+    GET  /api/mesh                               – mesh health
+    GET  /api/missions                           – all mission states
+    GET  /api/conflicts                          – active conflicts
+    POST /api/command/{drone_id}                 – send command to drone
+    POST /api/mission/{drone_id}                 – upload mission
+    POST /api/emergency/{action}                 – hold_all | rtl_all | land_all
+    POST /api/role/{drone_id}                    – change drone role
+    POST /api/launch/{drone_id}                  – request launch
+
+    Phase 2:
+    GET  /api/patrol/zones                       – all patrol zones + coverage
+    GET  /api/patrol/suggestions                 – pending reassignment suggestions
+    POST /api/patrol/suggest/{sid}/confirm       – operator confirms reassignment
+    POST /api/patrol/suggest/{sid}/dismiss       – operator dismisses suggestion
+    GET  /api/formation                          – current formation state
+    POST /api/formation                          – set formation
+    POST /api/formation/leader                   – change leader (operator confirm)
+    GET  /api/corridors                          – active corridor reservations
+    POST /api/reroute/{sid}/accept               – accept a reroute suggestion
 
   WebSocket:
-    WS   /ws                     – push real-time updates (JSON messages)
+    WS   /ws                                     – push real-time updates
 
 UI does NOT contain mission, safety, or transport logic.
 """
@@ -21,7 +33,7 @@ UI does NOT contain mission, safety, or transport logic.
 import asyncio
 import json
 import logging
-from typing import Any, Dict, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
@@ -48,6 +60,18 @@ class MissionRequest(BaseModel):
 class RoleRequest(BaseModel):
     role: str
     reason: Optional[str] = None
+
+
+class SetFormationRequest(BaseModel):
+    formation_type: str                       # spread | leader_follow | relay_chain
+    leader_id: str
+    follower_ids: List[str] = []
+    relay_id: Optional[str] = None
+    offsets: Optional[Dict[str, List[float]]] = None   # drone_id → [north_m, east_m, alt_m]
+
+
+class ChangeLeaderRequest(BaseModel):
+    new_leader_id: str
 
 
 # ---------------------------------------------------------------------------
@@ -91,8 +115,10 @@ def create_app(
     collision_manager,
     transport_adapter,
     static_dir: str,
+    patrol_manager=None,
+    formation_manager=None,
 ) -> FastAPI:
-    app = FastAPI(title="FxUAV Swarm GCS", version="1.0.0-phase1")
+    app = FastAPI(title="FxUAV Swarm GCS", version="2.0.0-phase2")
     ws_manager = ConnectionManager()
 
     # Mount static files
@@ -116,6 +142,7 @@ def create_app(
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket):
         await ws_manager.connect(ws)
+
         # Send initial state on connect
         await ws.send_text(json.dumps({
             "type": "fleet_update",
@@ -125,14 +152,28 @@ def create_app(
             "type": "mission_update",
             "missions": mission_manager.get_all_missions(),
         }))
+        if patrol_manager is not None:
+            await ws.send_text(json.dumps({
+                "type": "zone_update",
+                "zones": patrol_manager.get_all_zones(),
+                "coverage": patrol_manager.get_coverage_status(),
+            }))
+        if formation_manager is not None:
+            await ws.send_text(json.dumps({
+                "type": "formation_update",
+                "formation": formation_manager.get_formation(),
+            }))
+            await ws.send_text(json.dumps({
+                "type": "corridor_update",
+                "corridors": collision_manager.get_corridors(),
+            }))
+
         try:
             while True:
-                # Accept any inbound messages from UI (future use)
                 try:
                     text = await asyncio.wait_for(ws.receive_text(), timeout=30.0)
                     logger.debug("WS inbound: %s", text)
                 except asyncio.TimeoutError:
-                    # Send keepalive ping
                     await ws.send_text(json.dumps({"type": "ping"}))
         except WebSocketDisconnect:
             ws_manager.disconnect(ws)
@@ -163,8 +204,7 @@ def create_app(
 
     @app.get("/api/mesh")
     async def get_mesh():
-        health = transport_adapter.get_all_node_health()
-        return JSONResponse(health)
+        return JSONResponse(transport_adapter.get_all_node_health())
 
     # ------------------------------------------------------------------
     # REST: Missions
@@ -273,5 +313,109 @@ def create_app(
             "can_launch_now": can_launch,
             "queue_position": position,
         }
+
+    # ══════════════════════════════════════════════════════════════════
+    # Phase 2 – Patrol endpoints
+    # ══════════════════════════════════════════════════════════════════
+
+    @app.get("/api/patrol/zones")
+    async def get_patrol_zones():
+        if patrol_manager is None:
+            return JSONResponse({"error": "patrol manager not available"}, status_code=503)
+        return JSONResponse({
+            "zones": patrol_manager.get_all_zones(),
+            "coverage": patrol_manager.get_coverage_status(),
+        })
+
+    @app.get("/api/patrol/suggestions")
+    async def get_patrol_suggestions():
+        if patrol_manager is None:
+            return JSONResponse({"error": "patrol manager not available"}, status_code=503)
+        return JSONResponse({"suggestions": patrol_manager.get_pending_suggestions()})
+
+    @app.post("/api/patrol/suggest/{suggestion_id}/confirm")
+    async def confirm_patrol_suggestion(suggestion_id: str):
+        if patrol_manager is None:
+            return JSONResponse({"error": "patrol manager not available"}, status_code=503)
+        ok = await patrol_manager.confirm_reassignment(suggestion_id)
+        if not ok:
+            return JSONResponse({"ok": False, "error": "suggestion not found"}, status_code=404)
+        return {"ok": True, "suggestion_id": suggestion_id}
+
+    @app.post("/api/patrol/suggest/{suggestion_id}/dismiss")
+    async def dismiss_patrol_suggestion(suggestion_id: str):
+        if patrol_manager is None:
+            return JSONResponse({"error": "patrol manager not available"}, status_code=503)
+        await patrol_manager.dismiss_suggestion(suggestion_id)
+        return {"ok": True, "suggestion_id": suggestion_id}
+
+    # ══════════════════════════════════════════════════════════════════
+    # Phase 2 – Formation endpoints
+    # ══════════════════════════════════════════════════════════════════
+
+    @app.get("/api/formation")
+    async def get_formation():
+        if formation_manager is None:
+            return JSONResponse({"error": "formation manager not available"}, status_code=503)
+        return JSONResponse(formation_manager.get_formation())
+
+    @app.post("/api/formation")
+    async def set_formation(req: SetFormationRequest):
+        if formation_manager is None:
+            return JSONResponse({"error": "formation manager not available"}, status_code=503)
+
+        # Convert offsets list → tuple
+        offsets = None
+        if req.offsets:
+            offsets = {
+                did: tuple(v) for did, v in req.offsets.items()
+            }
+
+        await formation_manager.set_formation(
+            formation_type=req.formation_type,
+            leader_id=req.leader_id,
+            follower_ids=req.follower_ids,
+            relay_id=req.relay_id,
+            offsets=offsets,
+        )
+        await broker.publish("ui_push", {
+            "type": "alert",
+            "severity": "info",
+            "message": (
+                f"Formation set: {req.formation_type.upper()} "
+                f"| leader={req.leader_id}"
+                + (f" | relay={req.relay_id}" if req.relay_id else "")
+            ),
+        })
+        return {"ok": True, "formation": formation_manager.get_formation()}
+
+    @app.post("/api/formation/leader")
+    async def change_leader(req: ChangeLeaderRequest):
+        if formation_manager is None:
+            return JSONResponse({"error": "formation manager not available"}, status_code=503)
+        await formation_manager.change_leader(req.new_leader_id)
+        return {"ok": True, "new_leader": req.new_leader_id}
+
+    # ══════════════════════════════════════════════════════════════════
+    # Phase 2 – Corridor / reroute endpoints
+    # ══════════════════════════════════════════════════════════════════
+
+    @app.get("/api/corridors")
+    async def get_corridors():
+        return JSONResponse({"corridors": collision_manager.get_corridors()})
+
+    @app.post("/api/reroute/{suggestion_id}/accept")
+    async def accept_reroute(suggestion_id: str):
+        """
+        Operator accepts a reroute suggestion.
+        In Phase 2, the drone that triggered the suggestion will auto-accept
+        after auto_accept_after_s, but the operator can confirm early here.
+        """
+        await broker.publish("ui_push", {
+            "type": "alert",
+            "severity": "info",
+            "message": f"Reroute suggestion {suggestion_id} accepted by operator",
+        })
+        return {"ok": True, "suggestion_id": suggestion_id}
 
     return app

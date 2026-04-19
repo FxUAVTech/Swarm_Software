@@ -1,7 +1,7 @@
 """
-FxUAV Safety Engine (Phase 1)
+FxUAV Safety Engine (Phase 1 + Phase 2)
 
-Applies fleet-wide failsafe rules:
+Phase 1 failsafe rules:
   1. Stale node  → warn operator
   2. Lost node   → command RTL
   3. Low battery (<20%) → warn operator
@@ -9,12 +9,12 @@ Applies fleet-wide failsafe rules:
   5. Excessive conflict risk → hold fleet
   6. Invalid command sequence guard
 
-This is Layer C of the collision-avoidance model:
-  supervisor logic that reassigns sectors, delays launches, or
-  commands hold/RTL when conflict risk rises.
+Phase 2 additions:
+  7. Relay-loss detection → warn operator, suggest relay reassignment
+  8. Degraded-network policy: if >50% of fleet is lost/stale → hold remaining
+  9. Formation-broken event → escalate to operator
 
 Communicates only through the broker.
-Does NOT hold a direct reference to mission_manager or transport adapter.
 """
 
 import asyncio
@@ -223,3 +223,82 @@ class SafetyEngine:
 
     def _record_issued(self, key: str) -> None:
         self._issued[key] = time.monotonic()
+
+    # ══════════════════════════════════════════════════════════════════
+    # Phase 2 – Degraded-network policies
+    # ══════════════════════════════════════════════════════════════════
+
+    async def _evaluate_fleet(self) -> None:
+        """Extended evaluation including degraded-network policy."""
+        drones = self._fleet.get_all_drones()
+
+        # Phase 1 battery checks
+        for drone in drones:
+            did = drone.drone_id
+            if drone.mode in ("idle", "landed", "lost"):
+                continue
+            if drone.battery_pct <= self._low_battery_rtl:
+                await self._ensure_rtl(did, f"Critical battery {drone.battery_pct:.0f}%")
+            elif drone.battery_pct <= self._low_battery_warn:
+                if did not in self._warn_issued:
+                    self._warn_issued.add(did)
+                    await self._broker.publish("ui_push", {
+                        "type": "alert",
+                        "severity": "warning",
+                        "message": f"{did} LOW BATTERY {drone.battery_pct:.0f}% – consider RTL",
+                        "drone_id": did,
+                    })
+            else:
+                self._warn_issued.discard(did)
+                self._rtl_issued.discard(did)
+
+        # Phase 2: degraded-network policy
+        if not drones:
+            return
+        airborne = [d for d in drones if d.mode not in ("idle", "landed", "lost")]
+        if not airborne:
+            return
+        lost_count = sum(1 for d in airborne if d.is_lost or d.is_stale)
+        loss_ratio = lost_count / len(airborne)
+
+        if loss_ratio >= 0.5 and not self._is_in_cooldown("degraded_network_hold"):
+            self._record_issued("degraded_network_hold")
+            logger.warning(
+                "SafetyEngine: degraded network – %.0f%% of fleet lost/stale → HOLD remaining",
+                loss_ratio * 100,
+            )
+            await self._broker.publish("ui_push", {
+                "type": "alert",
+                "severity": "critical",
+                "message": (
+                    f"Degraded network: {lost_count}/{len(airborne)} drones unreachable "
+                    "→ HOLD issued to remaining fleet"
+                ),
+            })
+            # Hold all remaining live drones
+            for drone in airborne:
+                if not drone.is_lost and drone.mode not in ("hold", "returning", "landing"):
+                    await self.issue_hold(drone.drone_id, "degraded network policy")
+
+    async def on_relay_lost(self, relay_id: str) -> None:
+        """Called by FormationManager when relay drone is lost."""
+        await self._broker.publish("ui_push", {
+            "type": "alert",
+            "severity": "warning",
+            "message": (
+                f"Relay {relay_id} lost – P900 mesh range may be reduced. "
+                "Consider reassigning a drone as relay."
+            ),
+            "drone_id": relay_id,
+        })
+
+    async def on_formation_broken(self, lost_leader: str) -> None:
+        """Called when the formation leader is lost."""
+        await self._broker.publish("ui_push", {
+            "type": "alert",
+            "severity": "critical",
+            "message": (
+                f"Formation BROKEN – leader {lost_leader} lost. "
+                "Promote a follower to leader via Formation panel."
+            ),
+        })

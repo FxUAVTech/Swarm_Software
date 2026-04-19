@@ -6,7 +6,16 @@ coordinator:
   id: "GCS-001"
 
 transport:
+  # ── Mode ────────────────────────────────────────────────────────────────
+  # sim_mode: true   → in-memory software simulation (no hardware needed)
+  # sim_mode: false  → real Microhard P900 over USB serial COM port
   sim_mode: true
+
+  # ── Real serial settings (used only when sim_mode: false) ────────────────
+  serial_port: "COM3"          # Windows COM port of the P900 USB adapter
+  baud_rate: 115200            # must match P900 radio configuration
+
+  # ── Simulation-only settings (ignored when sim_mode: false) ─────────────
   packet_loss_pct: 5.0
   mean_latency_ms: 80
   degraded_loss_threshold_pct: 40.0   # above this, link flagged as degraded

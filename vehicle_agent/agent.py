@@ -1,20 +1,16 @@
 """
-FxUAV Vehicle Agent (Phase 1)
+FxUAV Vehicle Agent (Phase 1 + Phase 2)
 
-Simulates per-drone behavior including:
+Phase 1:
   - State machine: IDLE → ARMED → TAKING_OFF → MISSION → HOLD → RETURNING → LANDING → LANDED
-  - Heartbeat loop (1 Hz)
-  - Telemetry summary loop (0.5 Hz)
-  - Command processing from GCS (via transport adapter)
-  - GPS position simulation along patrol waypoints
-  - Battery drain simulation
-  - Local safety: HOLD if no GCS message for LOCAL_HOLD_TIMEOUT_S
-  - Idempotent command handling (duplicate command suppression)
+  - Heartbeat (1 Hz), telemetry summary (0.5 Hz)
+  - Command processing, battery simulation, local safety hold/RTL
 
-Layer A (local collision protection):
-  - Respects altitude band assignment
-  - Enforces minimum safe separation from known neighbours
-  - Does not relay raw sensor streams
+Phase 2 additions:
+  - Intent broadcast (0.2 Hz) when LEADER: announces planned heading/sector
+  - Formation offset navigation: when FOLLOWER, navigates to leader-offset waypoint
+  - Relay positioning: when RELAY, navigates to computed relay position
+  - goto_waypoint command handling for formation/relay moves
 """
 
 import asyncio
@@ -33,6 +29,8 @@ from protocol.messages import (
     SafetyOverrideMessage,
     ConflictWarningMessage,
     RoleChangeMessage,
+    IntentBroadcastMessage,
+    FormationCommandMessage,
     DroneMode,
     DroneRole,
     AltitudeBand,
@@ -49,6 +47,7 @@ logger = logging.getLogger(__name__)
 
 HEARTBEAT_INTERVAL_S = 1.0
 TELEMETRY_INTERVAL_S = 2.0
+INTENT_BROADCAST_INTERVAL_S = 5.0  # Phase 2: leader broadcasts intent
 LOCAL_HOLD_TIMEOUT_S = 10.0     # no GCS message → enter local HOLD
 LOCAL_RTL_TIMEOUT_S = 30.0     # no GCS message + in hold → RTL
 
@@ -151,9 +150,16 @@ class VehicleAgent:
         self._local_hold_active = False
         self._seq = 0
 
+        # Phase 2 – formation state
+        self._formation_type: Optional[str] = None
+        self._formation_leader_id: Optional[str] = None
+        self._formation_offset: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self._goto_target: Optional[Tuple[float, float, float]] = None   # (lat, lon, alt)
+
         # Loop timing
         self._last_heartbeat_time = 0.0
         self._last_telemetry_time = 0.0
+        self._last_intent_time = 0.0
         self._sim_step_time = 0.0
 
     # ------------------------------------------------------------------
@@ -165,6 +171,7 @@ class VehicleAgent:
         await asyncio.gather(
             self._heartbeat_loop(),
             self._telemetry_loop(),
+            self._intent_broadcast_loop(),   # Phase 2
             self._command_loop(),
             self._simulation_loop(),
         )
@@ -227,6 +234,32 @@ class VehicleAgent:
                 break
 
     # ------------------------------------------------------------------
+    # Phase 2 – Intent broadcast loop  (leader only, 0.2 Hz)
+    # ------------------------------------------------------------------
+
+    async def _intent_broadcast_loop(self) -> None:
+        while True:
+            try:
+                await asyncio.sleep(INTENT_BROADCAST_INTERVAL_S)
+                if self._role != DroneRole.LEADER:
+                    continue
+                if self._mode not in ("mission", "hold", "taking_off"):
+                    continue
+                msg = IntentBroadcastMessage(
+                    source_id=self.drone_id,
+                    target_id="GCS-001",
+                    current_sector=self._sector,
+                    altitude_band=self._altitude_band,
+                    planned_heading=round(self._heading_deg, 1),
+                    planned_speed_ms=round(self._ground_speed_ms, 2),
+                    time_window_s=INTENT_BROADCAST_INTERVAL_S * 2,
+                    sequence=self._next_seq(),
+                )
+                await self._transport.agent_send(msg, self.drone_id)
+            except asyncio.CancelledError:
+                break
+
+    # ------------------------------------------------------------------
     # Command receive loop
     # ------------------------------------------------------------------
 
@@ -266,6 +299,8 @@ class VehicleAgent:
             self._role = msg.new_role
             logger.info("%s role → %s", self.drone_id, self._role)
             await self._send_ack(msg.msg_id, True, "role updated")
+        elif isinstance(msg, FormationCommandMessage):
+            await self._handle_formation_command(msg)
         elif isinstance(msg, ConflictWarningMessage):
             logger.warning("%s CONFLICT WARNING: %s", self.drone_id, msg.conflict_type)
             # Layer A: enter hold if not already holding
@@ -350,10 +385,41 @@ class VehicleAgent:
             await self._send_ack(msg.msg_id, True)
 
         elif cmd == "goto_waypoint":
+            # Phase 2: formation/relay position command
+            p = msg.params
+            if p.get("lat") and p.get("lon"):
+                self._goto_target = (
+                    p["lat"], p["lon"],
+                    p.get("alt_m", self._target_altitude_m)
+                )
             await self._send_ack(msg.msg_id, True)
 
         else:
             await self._send_ack(msg.msg_id, False, f"unknown command {cmd}")
+
+    async def _handle_formation_command(self, msg: FormationCommandMessage) -> None:
+        """Update this drone's formation role and offset."""
+        self._formation_type = msg.formation_type
+        self._formation_leader_id = msg.leader_id
+
+        if msg.leader_id == self.drone_id:
+            self._role = DroneRole.LEADER
+        elif msg.relay_id == self.drone_id:
+            self._role = DroneRole.RELAY
+        else:
+            self._role = DroneRole.FOLLOWER
+            # Find offset for this drone
+            for entry in msg.offsets:
+                if entry.drone_id == self.drone_id:
+                    self._formation_offset = (
+                        entry.lat_offset_m,
+                        entry.lon_offset_m,
+                        entry.alt_offset_m,
+                    )
+                    break
+
+        await self._send_ack(msg.msg_id, True, f"formation={msg.formation_type} role={self._role}")
+        logger.info("%s formation set: type=%s role=%s", self.drone_id, msg.formation_type, self._role)
 
     # ------------------------------------------------------------------
     # Simulation physics loop
@@ -381,7 +447,15 @@ class VehicleAgent:
             self._battery_pct -= BATTERY_DRAIN_PER_S * dt
 
         elif mode == DroneMode.MISSION:
-            self._step_patrol(dt)
+            # Phase 2: if a goto_target is active (formation/relay), navigate to it first
+            if self._goto_target is not None:
+                t_lat, t_lon, t_alt = self._goto_target
+                self._navigate_to(t_lat, t_lon, dt)
+                _, dist = _bearing_and_distance(self._lat, self._lon, t_lat, t_lon)
+                if dist < 3.0:
+                    self._goto_target = None   # arrived
+            else:
+                self._step_patrol(dt)
             self._battery_pct -= BATTERY_DRAIN_PER_S * dt
 
         elif mode == DroneMode.HOLD:

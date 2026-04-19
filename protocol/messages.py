@@ -1,5 +1,5 @@
 """
-FxUAV Swarm Protocol – Message Definitions (Phase 1)
+FxUAV Swarm Protocol – Message Definitions (Phase 1 + Phase 2)
 
 Every message on the P900 mesh carries:
   msg_id, source_id, target_id/broadcast, timestamp, priority, ttl, ack_required
@@ -274,6 +274,111 @@ class TopologyUpdateMessage(BaseMessage):
 
 
 # ---------------------------------------------------------------------------
+# Phase 2 – Intent Broadcast  (drone → all peers via GCS relay, 0.2 Hz)
+# Compact: tells peers what the drone plans to do in the next time window.
+# Followers use this to compute their own offset waypoints.
+# Relay uses this to reposition for mesh continuity.
+# ---------------------------------------------------------------------------
+
+class IntentBroadcastMessage(BaseMessage):
+    msg_class: str = "intent_broadcast"
+    priority: int = Priority.CONTROL
+    ack_required: bool = False
+    ttl: float = 15.0
+
+    current_sector: str
+    next_sector: Optional[str] = None        # where this drone is heading next
+    altitude_band: str
+    planned_heading: float                   # degrees
+    planned_speed_ms: float
+    time_window_s: float = 30.0              # intent validity window
+
+
+# ---------------------------------------------------------------------------
+# Phase 2 – Path / Corridor Reservation  (drone → CollisionManager)
+# Drone announces the air corridor it intends to occupy.
+# CollisionManager checks against existing reservations and either grants
+# the reservation or issues a RerouteSuggestion.
+# ---------------------------------------------------------------------------
+
+class PathReservationMessage(BaseMessage):
+    msg_class: str = "path_reservation"
+    priority: int = Priority.MISSION
+    ack_required: bool = False
+    ttl: float = 60.0
+
+    corridor_id: str                         # unique per drone per leg
+    center_lat: float
+    center_lon: float
+    radius_m: float = 30.0                   # horizontal exclusion radius
+    altitude_band: str
+    duration_s: float = 30.0                 # how long the corridor is needed
+    action: str = "reserve"                  # reserve | release
+
+
+# ---------------------------------------------------------------------------
+# Phase 2 – Reroute Suggestion  (CollisionManager → UI + drone)
+# Advisory only – operator confirms before it is executed.
+# ---------------------------------------------------------------------------
+
+class RerouteSuggestionMessage(BaseMessage):
+    msg_class: str = "reroute_suggestion"
+    priority: int = Priority.CONTROL
+    ack_required: bool = False
+    ttl: float = 30.0
+
+    for_drone_id: str
+    conflict_type: str                        # corridor | sector | altitude
+    reason: str
+    suggested_action: str                     # change_sector | change_altitude | hold_and_wait
+    suggested_sector: Optional[str] = None
+    suggested_altitude_band: Optional[str] = None
+    auto_accept_after_s: Optional[float] = None  # None = operator must confirm
+
+
+# ---------------------------------------------------------------------------
+# Phase 2 – Formation Command  (FormationManager → drones via GCS)
+# Sets formation type and assigns each drone its role + offset.
+# ---------------------------------------------------------------------------
+
+class FormationOffsetEntry(BaseModel):
+    drone_id: str
+    lat_offset_m: float = 0.0               # metres north (+) / south (-)
+    lon_offset_m: float = 0.0               # metres east (+) / west (-)
+    alt_offset_m: float = 0.0               # relative to leader altitude
+
+
+class FormationCommandMessage(BaseMessage):
+    msg_class: str = "formation_command"
+    priority: int = Priority.CONTROL
+    ack_required: bool = True
+    ttl: float = 30.0
+
+    formation_type: str                      # spread | leader_follow | relay_chain
+    leader_id: str
+    relay_id: Optional[str] = None
+    offsets: List[FormationOffsetEntry] = [] # one per follower
+
+
+# ---------------------------------------------------------------------------
+# Phase 2 – Sector Reassignment  (PatrolManager → drone + UI)
+# Reassigns a patrol zone from one drone to another.
+# Operator must confirm (or simulator auto-confirms for demo).
+# ---------------------------------------------------------------------------
+
+class SectorReassignmentMessage(BaseMessage):
+    msg_class: str = "sector_reassignment"
+    priority: int = Priority.MISSION
+    ack_required: bool = True
+    ttl: float = 60.0
+
+    zone_id: str
+    from_drone_id: Optional[str] = None     # None if zone was unoccupied
+    to_drone_id: str
+    reason: str                              # drone_lost | operator | load_balance
+
+
+# ---------------------------------------------------------------------------
 # Factory – deserialize any message dict back to its typed class
 # ---------------------------------------------------------------------------
 
@@ -287,6 +392,12 @@ _CLASS_MAP = {
     "safety_override": SafetyOverrideMessage,
     "event_log": EventLogMessage,
     "topology_update": TopologyUpdateMessage,
+    # Phase 2
+    "intent_broadcast": IntentBroadcastMessage,
+    "path_reservation": PathReservationMessage,
+    "reroute_suggestion": RerouteSuggestionMessage,
+    "formation_command": FormationCommandMessage,
+    "sector_reassignment": SectorReassignmentMessage,
 }
 
 
