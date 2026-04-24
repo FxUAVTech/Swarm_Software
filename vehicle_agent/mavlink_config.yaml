@@ -1,0 +1,26 @@
+# FxUAV MAVLink Agent Configuration
+# Copy this file to each drone's companion computer and edit per-drone values.
+
+# ── Identity ─────────────────────────────────────────────────────────────────
+drone_id: "DRONE-001"    # must match the GCS drone roster (config.yaml)
+gcs_id:   "GCS-001"
+
+# ── Flight controller serial (MAVLink) ───────────────────────────────────────
+# Linux companion computer: /dev/ttyAMA0  (UART) or /dev/ttyUSB0 (USB adapter)
+# Windows:                  COM4
+fc_serial_port: "/dev/ttyAMA0"
+fc_baud_rate: 57600          # ArduCopter default telemetry baud
+
+# ── Microhard P900 serial ────────────────────────────────────────────────────
+# Linux companion computer: /dev/ttyUSB0 or /dev/ttyUSB1
+# Windows:                  COM5
+p900_serial_port: "/dev/ttyUSB0"
+p900_baud_rate: 115200       # must match P900 radio configuration
+
+# ── Timing ───────────────────────────────────────────────────────────────────
+heartbeat_interval_s: 1.0
+telemetry_interval_s: 2.0
+
+# ── Local safety timeouts (Layer A) ──────────────────────────────────────────
+local_hold_timeout_s: 10.0   # seconds without GCS contact → LOITER
+local_rtl_timeout_s:  30.0   # seconds without GCS contact → RTL

@@ -87,7 +87,11 @@ def _utc_ts() -> float:
     return datetime.now(timezone.utc).timestamp()
 
 
+SCHEMA_VERSION = "2.0"
+
+
 class BaseMessage(BaseModel):
+    schema_version: str = SCHEMA_VERSION   # bump when wire format changes
     msg_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     msg_class: str
     source_id: str

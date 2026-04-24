@@ -86,32 +86,45 @@ class PatrolZone:
 
 
 # ---------------------------------------------------------------------------
-# Default zones for the simulation (Delhi-area test coordinates)
+# Fallback zones used only if config has no patrol.zones section
 # ---------------------------------------------------------------------------
 
-DEFAULT_ZONES = [
+_FALLBACK_ZONES = [
     PatrolZone(
-        zone_id="ZONE_A",
-        name="Zone Alpha",
+        zone_id="ZONE_A", name="Zone Alpha",
         sw_lat=28.6100, sw_lon=77.2050,
         ne_lat=28.6150, ne_lon=77.2100,
         color="#0d6efd",
     ),
     PatrolZone(
-        zone_id="ZONE_B",
-        name="Zone Bravo",
+        zone_id="ZONE_B", name="Zone Bravo",
         sw_lat=28.6150, sw_lon=77.2050,
         ne_lat=28.6200, ne_lon=77.2100,
         color="#198754",
     ),
     PatrolZone(
-        zone_id="ZONE_C",
-        name="Zone Charlie",
+        zone_id="ZONE_C", name="Zone Charlie",
         sw_lat=28.6150, sw_lon=77.2100,
         ne_lat=28.6200, ne_lon=77.2150,
         color="#dc3545",
     ),
 ]
+
+
+def _zones_from_config(config: Dict[str, Any]) -> List[PatrolZone]:
+    zones_cfg = config.get("patrol", {}).get("zones", [])
+    if not zones_cfg:
+        return list(_FALLBACK_ZONES)
+    return [
+        PatrolZone(
+            zone_id=z["id"],
+            name=z.get("name", z["id"]),
+            sw_lat=z["sw_lat"], sw_lon=z["sw_lon"],
+            ne_lat=z["ne_lat"], ne_lon=z["ne_lon"],
+            color=z.get("color", "#0d6efd"),
+        )
+        for z in zones_cfg
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -128,7 +141,7 @@ class PatrolManager:
         self._broker = broker
         self._fleet = fleet_manager
         self._zones: Dict[str, PatrolZone] = {
-            z.zone_id: z for z in DEFAULT_ZONES
+            z.zone_id: z for z in _zones_from_config(config)
         }
         self._drone_zone: Dict[str, str] = {}      # drone_id → zone_id
         self._pending_suggestions: Dict[str, Dict] = {}  # suggestion_id → suggestion

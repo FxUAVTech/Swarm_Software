@@ -43,8 +43,6 @@ from protocol.messages import (
 
 logger = logging.getLogger(__name__)
 
-GCS_LAT = 28.6139
-GCS_LON = 77.2090
 EARTH_RADIUS_M = 6_371_000.0
 
 
@@ -134,6 +132,10 @@ class FormationManager:
         self._fleet = fleet_manager
         self._formation = FormationState()
         self._pending_leader_suggestion: Optional[str] = None
+
+        gcs_pos = config.get("gcs", {}).get("position", {})
+        self._gcs_lat: float = gcs_pos.get("lat", 28.6139)
+        self._gcs_lon: float = gcs_pos.get("lon", 77.2090)
 
         broker.subscribe("intent_broadcast", self._on_intent_broadcast)
         broker.subscribe("drone_lost", self._on_drone_lost)
@@ -292,7 +294,7 @@ class FormationManager:
             return
 
         # Compute relay position = midpoint between GCS and leader
-        relay_lat, relay_lon = _midpoint(GCS_LAT, GCS_LON, leader_lat, leader_lon)
+        relay_lat, relay_lon = _midpoint(self._gcs_lat, self._gcs_lon, leader_lat, leader_lon)
 
         relay_cmd = MissionCommandMessage(
             source_id="GCS-001",

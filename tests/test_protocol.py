@@ -130,3 +130,96 @@ def test_sequence_field():
         sequence=42,
     )
     assert msg.sequence == 42
+
+
+def test_schema_version_present():
+    """Every message must carry a schema_version field."""
+    from protocol.messages import SCHEMA_VERSION
+    msg = HeartbeatMessage(
+        source_id="DRONE-001",
+        mode="idle", role="unassigned",
+        battery_pct=100, altitude_m=0, lat=0, lon=0,
+    )
+    assert hasattr(msg, "schema_version"), "schema_version field missing from BaseMessage"
+    assert msg.schema_version == SCHEMA_VERSION
+
+
+def test_schema_version_survives_roundtrip():
+    """schema_version must survive to_dict() / message_from_dict() roundtrip."""
+    from protocol.messages import SCHEMA_VERSION
+    msg = HeartbeatMessage(
+        source_id="DRONE-001",
+        mode="idle", role="unassigned",
+        battery_pct=100, altitude_m=0, lat=0, lon=0,
+    )
+    recovered = message_from_dict(msg.to_dict())
+    assert recovered.schema_version == SCHEMA_VERSION
+
+
+def test_framing_encode_decode_roundtrip():
+    """Framing encode -> FrameDecoder.frames() must produce the original payload."""
+    import json
+    from services.transport_adapter.framing import encode, FrameDecoder
+
+    msg = HeartbeatMessage(
+        source_id="DRONE-001",
+        mode="mission", role="leader",
+        battery_pct=80.0, altitude_m=42.0, lat=28.614, lon=77.209,
+    )
+    payload = json.dumps(msg.to_dict()).encode("utf-8")
+    frame   = encode(payload)
+
+    decoder = FrameDecoder()
+    decoder.feed(frame)
+    frames = list(decoder.frames())
+
+    assert len(frames) == 1
+    recovered_data = json.loads(frames[0].decode("utf-8"))
+    recovered_msg  = message_from_dict(recovered_data)
+    assert recovered_msg.msg_id == msg.msg_id
+    assert recovered_msg.source_id == "DRONE-001"
+
+
+def test_framing_handles_split_reads():
+    """FrameDecoder must handle the frame arriving in two separate chunks."""
+    import json
+    from services.transport_adapter.framing import encode, FrameDecoder
+
+    msg = HeartbeatMessage(
+        source_id="DRONE-002",
+        mode="hold", role="follower",
+        battery_pct=60.0, altitude_m=70.0, lat=28.615, lon=77.210,
+    )
+    payload = json.dumps(msg.to_dict()).encode("utf-8")
+    frame   = encode(payload)
+
+    mid     = len(frame) // 2
+    decoder = FrameDecoder()
+    decoder.feed(frame[:mid])
+    frames = list(decoder.frames())
+    assert len(frames) == 0, "Should not decode incomplete frame"
+    decoder.feed(frame[mid:])
+    frames = list(decoder.frames())
+    assert len(frames) == 1
+    recovered = message_from_dict(json.loads(frames[0].decode("utf-8")))
+    assert recovered.msg_id == msg.msg_id
+
+
+def test_framing_garbage_before_frame():
+    """FrameDecoder must skip leading garbage bytes."""
+    import json
+    from services.transport_adapter.framing import encode, FrameDecoder
+
+    msg = HeartbeatMessage(
+        source_id="DRONE-003",
+        mode="idle", role="unassigned",
+        battery_pct=90.0, altitude_m=0.0, lat=0.0, lon=0.0,
+    )
+    payload = json.dumps(msg.to_dict()).encode("utf-8")
+    frame   = encode(payload)
+    dirty   = b"\x00\xFF\xDE\xAD" + frame   # prepend garbage
+
+    decoder = FrameDecoder()
+    decoder.feed(dirty)
+    frames = list(decoder.frames())
+    assert len(frames) == 1

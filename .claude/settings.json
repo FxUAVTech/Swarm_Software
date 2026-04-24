@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(\"c:\\\\Users\\\\smrit\\\\Desktop\\\\FxUAV\\\\fxuav-swarm\\\\tests\\\\test_fault_injection.py\")",
+      "Bash(python -c \"open\\(''tests/test_fault_injection.py'',''w''\\).close\\(\\); print\\(''created''\\)\")",
+      "Bash(python -m pytest tests/ -v --tb=short)"
+    ]
+  }
+}

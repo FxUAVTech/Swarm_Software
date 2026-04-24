@@ -1,9 +1,39 @@
 system:
   name: "FxUAV P900 Swarm GCS"
-  version: "1.0.0-phase1"
+  version: "1.0.0-phase2"
 
 coordinator:
   id: "GCS-001"
+
+# ── GCS physical position (used for relay midpoint computation) ──────────────
+gcs:
+  position:
+    lat: 28.6139      # update to your actual field position
+    lon: 77.2090
+
+# ── Drone roster (used by real mode to pre-register expected nodes) ──────────
+# In sim_mode these are the drones the simulator will create.
+# In real mode the GCS uses this list to know which IDs to expect;
+# drones that beacon in are auto-registered even if not listed here.
+drones:
+  - id: "DRONE-001"
+    initial_role: "leader"
+    initial_altitude_band: "LOW"
+    initial_sector: "SECTOR_A"
+    start_lat: 28.6105
+    start_lon: 77.2055
+  - id: "DRONE-002"
+    initial_role: "follower"
+    initial_altitude_band: "MID"
+    initial_sector: "SECTOR_B"
+    start_lat: 28.6160
+    start_lon: 77.2055
+  - id: "DRONE-003"
+    initial_role: "relay"
+    initial_altitude_band: "HIGH"
+    initial_sector: "SECTOR_C"
+    start_lat: 28.6160
+    start_lon: 77.2105
 
 transport:
   # ── Mode ────────────────────────────────────────────────────────────────
@@ -39,6 +69,34 @@ safety:
   low_battery_rtl_pct: 10.0
   ack_retry_count: 3
   ack_timeout_s: 3.0
+
+# ── Patrol zones ─────────────────────────────────────────────────────────────
+# Each zone is a named geographic rectangle.
+# Update sw_lat/sw_lon/ne_lat/ne_lon to your actual field area.
+# color: any CSS hex colour string for the map overlay.
+patrol:
+  zones:
+    - id: "ZONE_A"
+      name: "Zone Alpha"
+      sw_lat: 28.6100
+      sw_lon: 77.2050
+      ne_lat: 28.6150
+      ne_lon: 77.2100
+      color: "#0d6efd"
+    - id: "ZONE_B"
+      name: "Zone Bravo"
+      sw_lat: 28.6150
+      sw_lon: 77.2050
+      ne_lat: 28.6200
+      ne_lon: 77.2100
+      color: "#198754"
+    - id: "ZONE_C"
+      name: "Zone Charlie"
+      sw_lat: 28.6150
+      sw_lon: 77.2100
+      ne_lat: 28.6200
+      ne_lon: 77.2150
+      color: "#dc3545"
 
 ui:
   host: "0.0.0.0"

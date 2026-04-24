@@ -123,3 +123,136 @@ async def test_drone_lost_triggers_rtl():
     broker_task.cancel()
 
     assert "DRONE-002" in safety._rtl_issued
+
+
+@pytest.mark.asyncio
+async def test_low_battery_warn_no_rtl():
+    """Battery between warn and RTL threshold → warn alert, no RTL."""
+    broker, fleet, safety = make_safety()
+
+    d = fleet.register_drone("DRONE-001")
+    d.mode = DroneMode.MISSION
+    d.battery_pct = 15.0   # warn (< 20%) but above RTL (10%)
+
+    broker_task = asyncio.create_task(broker.run())
+    await safety._evaluate_fleet()
+    await asyncio.sleep(0.05)
+    broker.stop()
+    broker_task.cancel()
+
+    assert "DRONE-001" in safety._warn_issued
+    assert "DRONE-001" not in safety._rtl_issued
+
+
+@pytest.mark.asyncio
+async def test_issue_hold_cooldown_suppressed():
+    """Second issue_hold within cooldown window must be suppressed."""
+    broker, fleet, safety = make_safety()
+    fleet.register_drone("DRONE-001")
+
+    sent = []
+    async def capture(topic, msg):
+        sent.append(msg)
+    broker.subscribe("transport_out", capture)
+
+    broker_task = asyncio.create_task(broker.run())
+    await safety.issue_hold("DRONE-001", "first")
+    await asyncio.sleep(0.05)   # let broker deliver the first command
+    first_count = len(sent)
+    await safety.issue_hold("DRONE-001", "second within cooldown")
+    await asyncio.sleep(0.05)
+    broker.stop()
+    broker_task.cancel()
+
+    assert first_count == 1
+    assert len(sent) == 1, "Second hold within cooldown must not send a second command"
+
+
+@pytest.mark.asyncio
+async def test_degraded_network_hold_issued():
+    """≥50 % of airborne fleet lost/stale → hold remaining live drones."""
+    broker, fleet, safety = make_safety()
+
+    d1 = fleet.register_drone("DRONE-001")
+    d2 = fleet.register_drone("DRONE-002")
+    d1.mode = "mission"; d1.is_lost = True
+    d2.mode = "mission"
+
+    hold_msgs = []
+    async def capture(topic, msg):
+        if hasattr(msg, "action") and msg.action == "emergency_hold":
+            hold_msgs.append(msg)
+    broker.subscribe("transport_out", capture)
+
+    broker_task = asyncio.create_task(broker.run())
+    await safety._evaluate_fleet()
+    await asyncio.sleep(0.05)
+    broker.stop()
+    broker_task.cancel()
+
+    assert len(hold_msgs) >= 1, "Expected hold for live drone under degraded network"
+
+
+@pytest.mark.asyncio
+async def test_degraded_network_below_threshold_no_hold():
+    """<50 % lost → no degraded-network hold."""
+    broker, fleet, safety = make_safety()
+
+    d1 = fleet.register_drone("DRONE-001"); d1.mode = "mission"
+    d2 = fleet.register_drone("DRONE-002"); d2.mode = "mission"
+    d3 = fleet.register_drone("DRONE-003"); d3.mode = "mission"; d3.is_lost = True
+
+    hold_msgs = []
+    async def capture(topic, msg):
+        if hasattr(msg, "action") and msg.action == "emergency_hold":
+            hold_msgs.append(msg)
+    broker.subscribe("transport_out", capture)
+
+    broker_task = asyncio.create_task(broker.run())
+    await safety._evaluate_fleet()
+    await asyncio.sleep(0.05)
+    broker.stop()
+    broker_task.cancel()
+
+    assert len(hold_msgs) == 0, "No hold expected when <50% of fleet is lost"
+
+
+@pytest.mark.asyncio
+async def test_on_relay_lost_publishes_alert():
+    broker, fleet, safety = make_safety()
+
+    alerts = []
+    async def capture(topic, data):
+        if isinstance(data, dict) and data.get("type") == "alert":
+            alerts.append(data)
+    broker.subscribe("ui_push", capture)
+
+    broker_task = asyncio.create_task(broker.run())
+    await safety.on_relay_lost("DRONE-003")
+    await asyncio.sleep(0.05)
+    broker.stop()
+    broker_task.cancel()
+
+    assert any("Relay" in a.get("message", "") for a in alerts)
+
+
+@pytest.mark.asyncio
+async def test_on_formation_broken_publishes_critical():
+    broker, fleet, safety = make_safety()
+
+    alerts = []
+    async def capture(topic, data):
+        if isinstance(data, dict) and data.get("type") == "alert":
+            alerts.append(data)
+    broker.subscribe("ui_push", capture)
+
+    broker_task = asyncio.create_task(broker.run())
+    await safety.on_formation_broken("DRONE-001")
+    await asyncio.sleep(0.05)
+    broker.stop()
+    broker_task.cancel()
+
+    assert any(
+        "BROKEN" in a.get("message", "") or "leader" in a.get("message", "").lower()
+        for a in alerts
+    )
